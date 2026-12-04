@@ -24,3 +24,5 @@ Oply's own code is available under the [MIT License](LICENSE). Bundled component
 ## Contact
 
 Contact: [hello@oply.dev](mailto:hello@oply.dev)
+
+Security reports: [sam@oply.dev](mailto:sam@oply.dev)

@@ -52,3 +52,5 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Contact
 
 Contact: [hello@oply.dev](mailto:hello@oply.dev)
+
+Security reports: [sam@oply.dev](mailto:sam@oply.dev)
