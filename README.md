@@ -2,7 +2,7 @@
 
 Oply is a set of free, private tools that run entirely in your browser. Nothing you enter is uploaded, and the site does no tracking.
 
-Live site: [https://oply.surge.sh](https://oply.surge.sh)
+Live site: [https://oply.dev](https://oply.dev)
 
 ![Oply home](docs/screenshot.png)
 
@@ -24,7 +24,7 @@ npx playwright-core install chromium
 npm test
 ```
 
-To test an already-running site, set `BASE_URL` (for example `BASE_URL=https://oply.surge.sh npm test`).
+To test an already-running site, set `BASE_URL` (for example `BASE_URL=https://oply.dev npm test`).
 
 ## License
 
