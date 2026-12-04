@@ -1,0 +1,114 @@
+const { chromium } = require('playwright-core');
+const http = require('http'), fs = require('fs'), path = require('path');
+const ROOT = path.resolve(__dirname, '../site');
+const FX = path.join(__dirname, 'fixtures');
+const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.wasm':'application/wasm','.gz':'application/gzip'};
+const BASE_URL = process.env.BASE_URL;
+let server;
+function serve() { return new Promise(r => { server = http.createServer((q, s) => {
+  let p = decodeURIComponent(q.url.split('?')[0]); if (p.endsWith('/')) p += 'index.html';
+  const f = path.join(ROOT, p); if (!f.startsWith(ROOT) || !fs.existsSync(f)) { s.writeHead(404); return s.end(); }
+  s.writeHead(200, {'content-type': mime[path.extname(f)] || 'application/octet-stream'}); fs.createReadStream(f).pipe(s);
+}).listen(0, () => r('http://localhost:' + server.address().port + '/')); }); }
+const results = [];
+const T = (id, name, fn) => ({ id, name, fn });
+const tests = [];
+const t = (id, fn) => tests.push({ id, fn });
+const val = (page, id) => page.locator('#' + id).evaluate(e => ('value' in e && e.tagName !== 'DIV' && e.tagName !== 'SPAN') ? e.value : e.textContent);
+const txt = (page, id) => page.locator('#' + id).evaluate(e => (e.value !== undefined && e.value !== '' && e.tagName.match(/INPUT|TEXTAREA|SELECT/)) ? e.value : e.textContent);
+const eq = (a, b, m) => { if (a !== b) throw new Error(`${m||''} expected ${JSON.stringify(b)} got ${JSON.stringify(a)}`); };
+const has = (a, b, m) => { if (!String(a).includes(b)) throw new Error(`${m||''} expected to contain ${JSON.stringify(b)} got ${JSON.stringify(String(a).slice(0,200))}`); };
+const fill = (p, id, v) => p.fill('#' + id, v);
+const click = (p, id) => p.click('#' + id);
+
+t('password', async p => { await fill(p,'password-length','24'); await click(p,'password-generate'); const a = (await txt(p,'password-output')).trim(); eq(a.length,24,'len'); await click(p,'password-generate'); const b=(await txt(p,'password-output')).trim(); if(a===b) throw new Error('same pw twice'); });
+t('hash', async p => { await fill(p,'hash-input','abc'); await p.waitForTimeout(500);
+  has(await txt(p,'hash-out-md5'),'900150983cd24fb0d6963f7d28e17f72'); has(await txt(p,'hash-out-sha1'),'a9993e364706816aba3e25717850c26c9cd0d89d');
+  has(await txt(p,'hash-out-sha256'),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'); has(await txt(p,'hash-out-sha512'),'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a'); });
+t('fingerprint', async p => { await p.waitForTimeout(500); const s = await txt(p,'fingerprint-output'); has(s,'Mozilla'); has(s.toLowerCase(),'timezone'); });
+t('notes', async p => { await click(p,'notes-new'); await fill(p,'notes-text','hello note 123'); await p.waitForTimeout(400); await p.reload(); await p.waitForSelector('[data-testid=tool-notes]'); const body = await p.locator('[data-testid=tool-notes]').textContent(); const v = await p.locator('#notes-text').inputValue().catch(()=> ''); if(!(body+v).includes('hello note 123')) throw new Error('note not persisted'); });
+t('exif', async p => { await p.setInputFiles('#exif-file', path.join(FX,'photo.jpg')); await p.waitForTimeout(800); const s = await txt(p,'exif-output'); has(s,'TestMake'); has(s,'TestModel'); has(s,'12.5'); 
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p,'exif-strip')]); const f = '/tmp/stripped.jpg'; await d.saveAs(f); const b = fs.readFileSync(f); if (b.includes(Buffer.from('TestMake'))) throw new Error('metadata still present'); if (b[0]!==0xFF||b[1]!==0xD8) throw new Error('not jpeg'); });
+t('imgcompress', async p => { await p.setInputFiles('#img-file', path.join(FX,'photo.png')); await fill(p,'img-maxw','400'); await p.selectOption('#img-format','image/jpeg').catch(()=>p.selectOption('#img-format',{index:0})); await p.waitForTimeout(1200);
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p,'img-download')]); await d.saveAs('/tmp/out-img'); const b=fs.readFileSync('/tmp/out-img'); if(b.length<200) throw new Error('tiny output'); if(!(b[0]===0xFF&&b[1]===0xD8)) throw new Error('not jpeg (format select)'); });
+t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await c.boundingBox(); await p.mouse.move(bb.x+20,bb.y+20); await p.mouse.down(); await p.mouse.move(bb.x+120,bb.y+90,{steps:8}); await p.mouse.up();
+  const nonblank = await c.evaluate(cv => { const d = cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data; for (let i=3;i<d.length;i+=4) if(d[i]>0 && !(d[i-3]>250&&d[i-2]>250&&d[i-1]>250)) return true; return false; }); if(!nonblank) throw new Error('canvas blank after draw'); });
+t('colorpicker', async p => { await fill(p,'color-hex','#ff0000'); await p.locator('#color-hex').blur(); await p.waitForTimeout(200); has((await txt(p,'color-rgb')).replace(/\s/g,''),'255,0,0'); has((await txt(p,'color-hsl')).replace(/\s/g,''),'0,100%,50%'); });
+t('pdfmerge', async p => { await p.setInputFiles('#pdfmerge-files',[path.join(FX,'a.pdf'),path.join(FX,'b.pdf')]); const [d]=await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfmerge-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfmerge-result'),'5'); if(d){await d.saveAs('/tmp/merged.pdf'); has(fs.readFileSync('/tmp/merged.pdf','latin1').slice(0,5),'%PDF');} });
+t('pdfsplit', async p => { await p.setInputFiles('#pdfsplit-file', path.join(FX,'a.pdf')); await fill(p,'pdfsplit-ranges','1-2'); await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfsplit-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfsplit-result'),'2'); });
+t('img2pdf', async p => { await p.setInputFiles('#img2pdf-files', [path.join(FX,'photo.jpg'),path.join(FX,'photo.png')]); await click(p,'img2pdf-run'); await p.waitForSelector('#img2pdf-download'); const [d]=await Promise.all([p.waitForEvent('download',{timeout:8000}), click(p,'img2pdf-download')]); await d.saveAs('/tmp/i2p.pdf'); has(fs.readFileSync('/tmp/i2p.pdf','latin1').slice(0,5),'%PDF'); });
+t('ocr', async p => { await p.setInputFiles('#ocr-file', path.join(FX,'ocr.png')); await click(p,'ocr-run'); await p.waitForFunction(()=>/hello/i.test((document.getElementById('ocr-output').value||document.getElementById('ocr-output').textContent)),null,{timeout:90000}); has((await txt(p,'ocr-output')).toUpperCase(),'POCKET'); });
+t('json', async p => { await fill(p,'json-input','{"b":1,"a":[1,2]}'); await click(p,'json-format'); await p.waitForTimeout(150); has((await txt(p,'json-output')),'"a": ['); await click(p,'json-minify'); eq((await txt(p,'json-output')).trim(),'{"b":1,"a":[1,2]}'); await fill(p,'json-input','{bad'); await click(p,'json-format'); await p.waitForTimeout(150); if(!(await txt(p,'json-error')).trim()) throw new Error('no error shown'); });
+t('base64', async p => { await fill(p,'b64-input','héllo ✓'); await click(p,'b64-encode'); const e=(await txt(p,'b64-output')).trim(); eq(e,'aMOpbGxvIOKckw=='); await fill(p,'b64-input',e); await click(p,'b64-decode'); eq((await txt(p,'b64-output')).trim(),'héllo ✓'); });
+t('jwt', async p => { await fill(p,'jwt-input','eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'); await p.waitForTimeout(300); has(await txt(p,'jwt-header'),'HS256'); has(await txt(p,'jwt-payload'),'John Doe'); });
+t('regex', async p => { await fill(p,'regex-pattern','(\\d+)-(\\w+)'); await fill(p,'regex-flags','g'); await fill(p,'regex-text','12-ab 345-cd'); await p.waitForTimeout(300); const s=await txt(p,'regex-matches'); has(s,'12-ab'); has(s,'345-cd'); });
+t('uuid', async p => { await fill(p,'uuid-count','5'); await click(p,'uuid-generate'); const l=(await txt(p,'uuid-output')).trim().split(/\s+/); eq(l.length,5); if(!l.every(u=>/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(u))) throw new Error('bad uuid '+l[0]); });
+t('urlcodec', async p => { const ta = p.locator('[data-testid=tool-urlcodec] textarea, [data-testid=tool-urlcodec] input[type=text]').first(); await ta.fill('a b&c=d/é'); const b = p.locator('[data-testid=tool-urlcodec] button').filter({hasText:/encode/i}).first(); await b.click(); const all = await p.locator('[data-testid=tool-urlcodec]').evaluate(e=>[...e.querySelectorAll('textarea,input')].map(x=>x.value).join('|')+e.textContent); has(all,'a%20b%26c%3Dd%2F%C3%A9'); });
+t('timestamp', async p => { await fill(p,'ts-input','1700000000'); await p.waitForTimeout(300); has(await txt(p,'ts-output'),'2023-11-14T22:13:20'); });
+t('qr', async p => { await fill(p,'qr-input','https://example.org/test'); await p.waitForTimeout(400); const ok = await p.locator('#qr-canvas').evaluate(e => { if (e.tagName==='CANVAS'){const d=e.getContext('2d').getImageData(0,0,e.width,e.height).data; let dark=0; for(let i=0;i<d.length;i+=4) if(d[i]<80) dark++; return dark>200;} return e.innerHTML.length>200; }); if(!ok) throw new Error('qr empty'); });
+t('diff', async p => { await fill(p,'diff-a','one\ntwo\nthree'); await fill(p,'diff-b','one\n2\nthree\nfour'); await p.waitForTimeout(300); const h = await p.locator('#diff-output').innerHTML(); has(h,'two'); has(h,'four'); if(!/add|ins|plus/i.test(h)||!/del|rem|minus/i.test(h)) throw new Error('no add/del styling classes'); });
+t('markdown', async p => { await fill(p,'md-input','# Title\n\n**bold** and `code`\n\n- a\n- b\n\n<script>alert(1)</script>'); await p.waitForTimeout(300); const h = await p.locator('#md-preview').innerHTML(); has(h,'<h1'); has(h,'<strong>bold</strong>'); has(h,'<li>'); if(/<script/i.test(h)) throw new Error('script not escaped'); });
+t('wordcount', async p => { await fill(p,'wc-input','one two three. four five'); await p.waitForTimeout(200); eq((await txt(p,'wc-words')).replace(/\D/g,''),'5'); eq((await txt(p,'wc-chars')).replace(/\D/g,''),'24'); });
+t('case', async p => { await fill(p,'case-input','hello big world'); const go = async c => { await p.click(`[data-testid=tool-case] [data-case="${c}"]`); return (await txt(p,'case-output')).trim(); };
+  const bs = await p.locator('[data-testid=tool-case] [data-case]').evaluateAll(e=>e.map(x=>x.dataset.case)); const find = re => bs.find(b=>re.test(b)); 
+  eq(await go(find(/^upper/i)),'HELLO BIG WORLD'); eq(await go(find(/^camel/i)),'helloBigWorld'); eq(await go(find(/^snake/i)),'hello_big_world'); eq(await go(find(/^kebab/i)),'hello-big-world'); });
+t('lorem', async p => { await fill(p,'lorem-count','2'); await click(p,'lorem-generate'); const s=await txt(p,'lorem-output'); if(!s.startsWith('Lorem ipsum dolor sit amet')) throw new Error(s.slice(0,40)); });
+t('units', async p => { const root='[data-testid=tool-units]'; await p.selectOption(`${root} select >> nth=0`,{index:0}); const sels = await p.locator(`${root} select`).count(); if(sels<3) throw new Error('need category/from/to'); 
+  // length: find option with label metre/kilometre
+  const setBy = async (n, re) => { const v = await p.locator(`${root} select >> nth=${n}`).evaluate((s,src)=>{const r=new RegExp(src,'i'); const o=[...s.options].find(o=>r.test(o.text)||r.test(o.value)); return o&&o.value;}, re.source); if(v==null) throw new Error('option '+re); await p.selectOption(`${root} select >> nth=${n}`, v); };
+  await setBy(0,/length/); await setBy(1,/kilomet|^km/); await setBy(2,/^(meter|metre|m)\b|^m$|\(m\)/); await fill(p,'unit-value','2.5'); await p.waitForTimeout(250); has((await txt(p,'unit-result')).replace(/[, ]/g,''),'2500'); });
+t('numbase', async p => { const s = p.locator('[data-testid=tool-numbase] input'); await p.fill('#numbase-decimal','255'); await p.waitForTimeout(250); const vals = await s.evaluateAll(e=>e.map(x=>x.value.toLowerCase())); if(!vals.includes('ff')||!vals.includes('11111111')) throw new Error('numbase '+vals); });
+// extras
+t('csvjson', async p => { await fill(p,'csv-input','name,age\n"Smith, J",30\nBob,25'); await click(p,'csv-to-json'); const o = JSON.parse(await txt(p,'csv-output')); eq(o[0].name,'Smith, J'); eq(String(o[1].age),'25'); await fill(p,'csv-input','[{"a":1,"b":"x y"},{"a":2,"b":"z"}]'); await click(p,'json-to-csv'); has((await txt(p,'csv-output')).replace(/\r/g,''),'a,b\n1,x y\n2,z'); });
+t('cron', async p => { await fill(p,'cron-input','*/15 9-17 * * 1-5'); await p.waitForTimeout(250); const s=(await txt(p,'cron-output')).toLowerCase(); has(s,'15'); has(s,'monday'); });
+t('chmod', async p => { await fill(p,'chmod-octal','755'); await p.locator('#chmod-octal').blur(); await p.waitForTimeout(200); has(await txt(p,'chmod-symbolic'),'rwxr-xr-x'); });
+t('cidr', async p => { await fill(p,'cidr-input','192.168.1.0/24'); await p.waitForTimeout(250); const s=await txt(p,'cidr-output'); has(s,'255.255.255.0'); has(s,'192.168.1.255'); has(s,'254'); });
+t('sortlines', async p => { await fill(p,'sort-input','b\na\nb\nc'); const ops = await p.locator('[data-testid=tool-sortlines] [data-op]').evaluateAll(e=>e.map(x=>x.dataset.op)); const so=ops.find(o=>/^(sort|az|asc)/i.test(o)); await p.click(`[data-testid=tool-sortlines] [data-op="${so}"]`); eq((await txt(p,'sort-output')).trim().split('\n').join(','),'a,b,b,c'); const dd=ops.find(o=>/dedup|unique|uniq/i.test(o)); await p.click(`[data-testid=tool-sortlines] [data-op="${dd}"]`); has((await txt(p,'sort-output')).trim().split('\n').sort().join(','),'a,b,c'); });
+t('slug', async p => { const root='[data-testid=tool-slug]'; await p.locator(`${root} textarea, ${root} input[type=text]`).first().fill('Héllo, Wörld! 2026'); await p.waitForTimeout(250); has((await p.locator(root).evaluate(e=>[...e.querySelectorAll('input,textarea')].map(x=>x.value).join('|')+e.textContent)),'hello-world-2026'); });
+t('salary', async p => { await fill(p,'pay-amount','50'); const v = await p.locator('#pay-period').evaluate(s=>[...s.options].find(o=>/hour/i.test(o.text+o.value)).value); await p.selectOption('#pay-period',v); await p.waitForTimeout(250); const a=(await txt(p,'pay-annual')).replace(/[^\d.]/g,''); if(Math.abs(parseFloat(a)-104000)>2000 && Math.abs(parseFloat(a)-100000)>2000) throw new Error('annual '+a); });
+t('resume', async p => { await fill(p,'resume-input','- Responsible for helping with reports\n- Increased revenue by 32% by launching a new onboarding flow\n- Led a team of 5 engineers'); await p.waitForTimeout(500); const sc=(await txt(p,'resume-score')).replace(/\D/g,''); if(!sc) throw new Error('no score'); has((await txt(p,'resume-output')).toLowerCase(),'responsible'); });
+t('alternatives', async p => { await fill(p,'alt-input','photoshop'); await p.waitForTimeout(300); const s=await txt(p,'alt-output'); if(s.trim().length<10) throw new Error('no results'); if(/https?:\/\//.test(await p.locator('#alt-output').innerHTML())) throw new Error('link in alternatives'); });
+t('sunmoon', async p => { await fill(p,'sun-lat','0'); await fill(p,'sun-lon','0'); await fill(p,'sun-date','2026-03-20'); await p.waitForTimeout(400); const s=await txt(p,'sun-output'); has(s,'12'); });
+// labs
+t('lb', async p => { await fill(p,'lb-seed','7'); await p.selectOption('#lb-strategy',{index:0}); await click(p,'lb-run'); await p.waitForTimeout(500); const a=parseFloat((await txt(p,'lb-p99')).replace(/[^\d.]/g,'')); if(!(a>0)) throw new Error('p99 '+a); const p50=parseFloat((await txt(p,'lb-p50')).replace(/[^\d.]/g,'')); if(!(p50>0&&p50<=a)) throw new Error('p50>p99'); 
+  const n = await p.locator('#lb-strategy option').count(); if(n<4) throw new Error('strategies'); await click(p,'lb-run'); await p.waitForTimeout(300); const a2=parseFloat((await txt(p,'lb-p99')).replace(/[^\d.]/g,'')); eq(a2,a,'seeded determinism'); });
+t('lru', async p => { await fill(p,'lru-seed','3'); await p.selectOption('#lru-policy',{index:0}); await p.selectOption('#lru-workload',{index:1}); await fill(p,'lru-capacity','10'); await click(p,'lru-run'); await p.waitForTimeout(400); const h1=parseFloat((await txt(p,'lru-hitrate')).replace(/[^\d.]/g,'')); await fill(p,'lru-capacity','200'); await click(p,'lru-run'); await p.waitForTimeout(400); const h2=parseFloat((await txt(p,'lru-hitrate')).replace(/[^\d.]/g,'')); if(!(h2>h1)) throw new Error(`hit rate should rise with capacity: ${h1} -> ${h2}`); });
+t('ring', async p => { await click(p,'ring-add'); await p.waitForTimeout(300); const m=parseInt((await txt(p,'ring-moved')).replace(/\D/g,'')||'-1'); const mm=parseInt((await txt(p,'ring-moved-mod')).replace(/\D/g,'')||'-1'); if(!(m>=0&&mm>=0)) throw new Error('no counts'); if(!(m<mm)) throw new Error(`consistent (${m}) should move fewer keys than mod-N (${mm})`); });
+t('tokenizer', async p => { await fill(p,'tok-input','low lower lowest low low newer newer wider'); await fill(p,'tok-merges','10'); await click(p,'tok-run'); await p.waitForTimeout(300); const c=parseInt((await txt(p,'tok-count'))); if(!(c>0 && c<'low lower lowest low low newer newer wider'.length)) throw new Error('token count '+c); });
+
+(async () => {
+  const base = BASE_URL || await serve();
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const only = process.argv.slice(2);
+  // home
+  { const ctx = await browser.newContext({ viewport: {width:1280,height:900}, acceptDownloads: true }); const p = await ctx.newPage(); const errs=[]; const ext=[];
+    p.on('console', m => { if (['error','warning'].includes(m.type())) errs.push(m.text()); }); p.on('pageerror', e => errs.push('pageerror '+e.message));
+    p.on('request', r => { const u=r.url(); if(!u.startsWith(base)&&!u.startsWith('data:')&&!u.startsWith('blob:')) ext.push(u); });
+    await p.goto(base); await p.waitForTimeout(800);
+    const cards = await p.locator('a.tool-card').count();
+    results.push({id:'home', ok: errs.length===0 && ext.length===0 && cards>20, detail: `console issues=${errs.length} ${errs.slice(0,3)} external requests=${ext.length} cards=${cards}`});
+    fs.mkdirSync(path.join(__dirname,'../screenshots-review'),{recursive:true});
+    await p.screenshot({ path: path.join(__dirname,'../screenshots-review/home.png') }); await p.screenshot({ path: path.join(__dirname,'../screenshots-review/home-full.png'), fullPage:true });
+    // search
+    await p.fill('#tool-search', 'json'); await p.waitForTimeout(300);
+    const vis = await p.locator('a.tool-card:visible').count(); results.push({id:'search', ok: vis>=1 && vis<8, detail:'visible after "json": '+vis});
+    // mobile overflow
+    const m = await browser.newContext({ viewport: {width:320,height:700} }); const mp = await m.newPage(); await mp.goto(base); await mp.waitForTimeout(500);
+    const ow = await mp.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth); await mp.screenshot({path: path.join('/tmp','oply-mobile.png')});
+    results.push({id:'mobile-320', ok: ow<=1, detail:'horizontal overflow px='+ow}); await m.close(); await ctx.close(); }
+  for (const tc of tests) { if (only.length && !only.includes(tc.id)) continue;
+    const ctx = await browser.newContext({ viewport: {width:1280,height:900}, acceptDownloads: true }); const p = await ctx.newPage(); const errs=[];
+    p.on('console', m => { if (['error','warning'].includes(m.type())) errs.push(m.text()); }); p.on('pageerror', e => errs.push('pageerror '+e.message));
+    try { await p.goto(base + '#/tool/' + tc.id); await p.waitForSelector(`[data-testid=tool-${tc.id}]`, {timeout:5000}); await tc.fn(p); await p.waitForTimeout(100);
+      results.push({id:tc.id, ok: errs.length===0, detail: errs.length? 'console: '+errs.slice(0,2).join(' | '):'ok'});
+    } catch (e) { results.push({id:tc.id, ok:false, detail:e.message.split('\n')[0].slice(0,300)}); try{await p.screenshot({path:'/tmp/fail-'+tc.id+'.png'});}catch{} }
+    await ctx.close(); }
+  { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(500); const body=await p.locator('body').innerText(); const mit=(body.match(/MIT License/g)||[]).length; results.push({id:'mit-labels', ok: mit>=40, detail:'"MIT License" shown '+mit+' times on home'}); const t=await p.title(); results.push({id:'brand-oply', ok:/oply/i.test(t)&&!/pocketkit/i.test(await p.content()), detail:'title='+t}); const r=await fetch(base+'LICENSE'); const lt=await r.text(); results.push({id:'license-file', ok:/Copyright \(c\) 2026 Oply contributors/.test(lt), detail:lt.split('\n')[2]}); await ctx.close(); }
+  // coming soon not clickable
+  { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(500); const body = await p.locator('body').innerText(); const n=(body.match(/coming soon/gi)||[]).length; const hits=body.includes('Code protector'); results.push({id:'coming-soon', ok:n>=6 && hits, detail:`mentions=${n} codeguard=${hits}`});
+    const links = await p.locator('a[href^=http]').count(); results.push({id:'no-external-links', ok: links===0, detail:'external anchors='+links});
+    const bodyText = await p.locator('body').innerText(); const bad = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(bodyText); results.push({id:'no-personal-strings', ok:!bad, detail:bad?'found an email in visible text':'ok'}); await ctx.close(); }
+  await browser.close(); if (server) server.close();
+  let fail=0; for (const r of results){ if(!r.ok) fail++; console.log((r.ok?'PASS ':'FAIL ')+r.id+' — '+r.detail); }
+  console.log(`\n${results.length-fail}/${results.length} passed`); fs.writeFileSync(path.join(__dirname,'results.json'), JSON.stringify(results,null,1)); process.exit(fail?1:0);
+})();
