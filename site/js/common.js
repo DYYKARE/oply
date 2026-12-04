@@ -25,12 +25,13 @@ export function download(data, name, type = "application/octet-stream") {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
-export function copyText(text, button) {
+export function copyText(text, button, signal) {
   const done = () => {
-    if (button) {
+    if (button && !signal?.aborted) {
       const old = button.textContent;
       button.textContent = "Copied!";
-      setTimeout(() => (button.textContent = old), 1400);
+      const timer = setTimeout(() => (button.textContent = old), 1400);
+      signal?.addEventListener("abort", () => clearTimeout(timer), { once: true });
     }
   };
   if (navigator.clipboard?.writeText)
@@ -40,6 +41,7 @@ export function copyText(text, button) {
       .catch(() => fallback());
   else fallback();
   function fallback() {
+    if (signal?.aborted) return;
     const t = document.createElement("textarea");
     t.value = String(text);
     t.style.position = "fixed";
@@ -57,13 +59,15 @@ export function copyButton(target, label = "Copy") {
   return `<button type="button" class="button small" data-copy="${esc(target)}">${label}</button>`;
 }
 export function setupCopy(root) {
+  const controller = new AbortController();
   root.addEventListener("click", (e) => {
     const b = e.target.closest("[data-copy]");
     if (!b) return;
     const el = root.querySelector(`#${CSS.escape(b.dataset.copy)}`);
     if (el)
-      copyText("value" in el ? el.value : (el.innerText ?? el.textContent), b);
-  });
+      copyText("value" in el ? el.value : (el.innerText ?? el.textContent), b, controller.signal);
+  }, { signal: controller.signal });
+  return () => controller.abort();
 }
 const loading = {};
 export function loadScript(path, globalName) {
@@ -116,4 +120,139 @@ export function textResult(id, title = "Output") {
 }
 export function uid() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+// A tool owns one animation loop and all of its long-lived listeners.
+export function motionScope(root) {
+  const controller = new AbortController();
+  const media = matchMedia("(prefers-reduced-motion: reduce)");
+  const cleanups = [];
+  const reducedListeners = [];
+  const note = document.createElement("p");
+  note.className = "motion-note";
+  root.prepend(note);
+  root.tabIndex = 0;
+  let frame = 0;
+  let last = 0;
+  let wanted = false;
+  let tick = null;
+  let disposed = false;
+
+  function updatePreference() {
+    root.dataset.reducedMotion = String(media.matches);
+    note.textContent = media.matches ? "Reduced motion is on. Use Step to advance." : "";
+    note.hidden = !media.matches;
+    if (media.matches) stop();
+    reducedListeners.forEach((fn) => fn(media.matches));
+    schedule();
+  }
+  function schedule() {
+    if (!disposed && wanted && !media.matches && !document.hidden && !frame) {
+      last = 0;
+      frame = requestAnimationFrame(loop);
+    }
+  }
+  function loop(now) {
+    frame = 0;
+    if (!wanted || media.matches || document.hidden || disposed) return;
+    const dt = last ? Math.max((now - last) / 1000, 0) : 0;
+    last = now;
+    tick?.(dt);
+    if (wanted && !media.matches && !document.hidden && !disposed)
+      frame = requestAnimationFrame(loop);
+  }
+  function stop() {
+    wanted = false;
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    last = 0;
+  }
+  const listen = (target, type, handler, options = {}) => {
+    target.addEventListener(type, handler, { ...options, signal: controller.signal });
+  };
+  listen(media, "change", updatePreference);
+  root.dataset.visibilityPaused = String(document.hidden);
+  listen(document, "visibilitychange", () => {
+    root.dataset.visibilityPaused = String(document.hidden);
+    if (document.hidden) {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      last = 0;
+    } else schedule();
+  });
+  updatePreference();
+  return {
+    listen,
+    get reduced() { return media.matches; },
+    onReducedChange(fn) { reducedListeners.push(fn); },
+    onCleanup(fn) { cleanups.push(fn); },
+    observe(element, fn) {
+      const observer = new ResizeObserver(fn);
+      observer.observe(element);
+      cleanups.push(() => observer.disconnect());
+    },
+    start(fn) { tick = fn; wanted = true; schedule(); },
+    stop,
+    cleanup() {
+      disposed = true;
+      stop();
+      controller.abort();
+      cleanups.forEach((fn) => fn());
+    },
+  };
+}
+
+export function simulationControls(id) {
+  return `<div class="simulation-controls"><div class="button-group"><button type="button" class="button primary" id="${id}-play">Play</button><button type="button" class="button" id="${id}-step">Step</button><button type="button" class="button" id="${id}-reset">Reset</button></div><div class="field speed-field"><label for="${id}-speed">Speed</label><select id="${id}-speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></div></div>`;
+}
+
+export function simulationPlayer(scope, root, id, advance, draw, interval = 0.7) {
+  const playButton = $(root, `#${id}-play`);
+  let playing = false;
+  let elapsed = 0;
+  function pause() {
+    playing = false;
+    playButton.textContent = "Play";
+    scope.stop();
+  }
+  function step() {
+    pause();
+    const more = advance();
+    elapsed = 0;
+    draw(0);
+    return more;
+  }
+  function play() {
+    if (playing) return pause();
+    if (scope.reduced) return;
+    playing = true;
+    playButton.textContent = "Pause";
+    scope.start((dt) => {
+      elapsed += dt * Number($(root, `#${id}-speed`).value);
+      let iterations = 0;
+      while (elapsed >= interval && iterations++ < 3000) {
+        elapsed -= interval;
+        if (advance() === false) {
+          pause();
+          elapsed = 0;
+          break;
+        }
+      }
+      draw(elapsed / interval);
+    });
+  }
+  scope.listen(playButton, "click", play);
+  scope.listen($(root, `#${id}-step`), "click", step);
+  scope.listen(root, "keydown", (event) => {
+    if (event.code === "Space" && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(event.target.tagName) && !event.target.isContentEditable) {
+      event.preventDefault();
+      play();
+    }
+  });
+  playButton.disabled = scope.reduced;
+  scope.onReducedChange((reduced) => {
+    playButton.disabled = reduced;
+    if (reduced) { pause(); draw(0); }
+  });
+  return { pause, step, play, reset() { pause(); elapsed = 0; } };
 }

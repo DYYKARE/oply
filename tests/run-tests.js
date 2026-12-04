@@ -1,4 +1,5 @@
-const { chromium } = require('playwright-core');
+let pw; try { pw = require('../npm/node_modules/playwright-core'); } catch { pw = require('playwright-core'); }
+const { chromium } = pw;
 const http = require('http'), fs = require('fs'), path = require('path');
 const ROOT = path.resolve(__dirname, '../site');
 const FX = path.join(__dirname, 'fixtures');
@@ -41,7 +42,8 @@ t('ocr', async p => { await p.setInputFiles('#ocr-file', path.join(FX,'ocr.png')
 t('json', async p => { await fill(p,'json-input','{"b":1,"a":[1,2]}'); await click(p,'json-format'); await p.waitForTimeout(150); has((await txt(p,'json-output')),'"a": ['); await click(p,'json-minify'); eq((await txt(p,'json-output')).trim(),'{"b":1,"a":[1,2]}'); await fill(p,'json-input','{bad'); await click(p,'json-format'); await p.waitForTimeout(150); if(!(await txt(p,'json-error')).trim()) throw new Error('no error shown'); });
 t('base64', async p => { await fill(p,'b64-input','héllo ✓'); await click(p,'b64-encode'); const e=(await txt(p,'b64-output')).trim(); eq(e,'aMOpbGxvIOKckw=='); await fill(p,'b64-input',e); await click(p,'b64-decode'); eq((await txt(p,'b64-output')).trim(),'héllo ✓'); });
 t('jwt', async p => { await fill(p,'jwt-input','eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'); await p.waitForTimeout(300); has(await txt(p,'jwt-header'),'HS256'); has(await txt(p,'jwt-payload'),'John Doe'); });
-t('regex', async p => { await fill(p,'regex-pattern','(\\d+)-(\\w+)'); await fill(p,'regex-flags','g'); await fill(p,'regex-text','12-ab 345-cd'); await p.waitForTimeout(300); const s=await txt(p,'regex-matches'); has(s,'12-ab'); has(s,'345-cd'); });
+t('regex', async p => { await fill(p,'regex-pattern','(\\d+)-(\\w+)'); await fill(p,'regex-flags','g'); await fill(p,'regex-text','12-ab 345-cd'); await p.waitForFunction(() => document.querySelector('#regex-matches').textContent.includes('345-cd')); const s=await txt(p,'regex-matches'); has(s,'12-ab'); has(s,'345-cd');
+  await fill(p,'regex-pattern','(a+)+$'); await fill(p,'regex-text','a'.repeat(30000)+'!'); await p.waitForFunction(() => document.querySelector('#regex-output').value.includes('Pattern took too long'), null, {timeout:5000}); });
 t('uuid', async p => { await fill(p,'uuid-count','5'); await click(p,'uuid-generate'); const l=(await txt(p,'uuid-output')).trim().split(/\s+/); eq(l.length,5); if(!l.every(u=>/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(u))) throw new Error('bad uuid '+l[0]); });
 t('urlcodec', async p => { const ta = p.locator('[data-testid=tool-urlcodec] textarea, [data-testid=tool-urlcodec] input[type=text]').first(); await ta.fill('a b&c=d/é'); const b = p.locator('[data-testid=tool-urlcodec] button').filter({hasText:/encode/i}).first(); await b.click(); const all = await p.locator('[data-testid=tool-urlcodec]').evaluate(e=>[...e.querySelectorAll('textarea,input')].map(x=>x.value).join('|')+e.textContent); has(all,'a%20b%26c%3Dd%2F%C3%A9'); });
 t('timestamp', async p => { await fill(p,'ts-input','1700000000'); await p.waitForTimeout(300); has(await txt(p,'ts-output'),'2023-11-14T22:13:20'); });
@@ -76,6 +78,86 @@ t('lru', async p => { await fill(p,'lru-seed','3'); await p.selectOption('#lru-p
 t('ring', async p => { await click(p,'ring-add'); await p.waitForTimeout(300); const m=parseInt((await txt(p,'ring-moved')).replace(/\D/g,'')||'-1'); const mm=parseInt((await txt(p,'ring-moved-mod')).replace(/\D/g,'')||'-1'); if(!(m>=0&&mm>=0)) throw new Error('no counts'); if(!(m<mm)) throw new Error(`consistent (${m}) should move fewer keys than mod-N (${mm})`); });
 t('tokenizer', async p => { await fill(p,'tok-input','low lower lowest low low newer newer wider'); await fill(p,'tok-merges','10'); await click(p,'tok-run'); await p.waitForTimeout(300); const c=parseInt((await txt(p,'tok-count'))); if(!(c>0 && c<'low lower lowest low low newer newer wider'.length)) throw new Error('token count '+c); });
 
+// New simulations and motion tools. Each is also exercised with reduced motion.
+async function reduced(p, id) {
+  await p.emulateMedia({ reducedMotion: 'reduce' });
+  await p.reload();
+  const panel = p.locator(`[data-testid=tool-${id}]`);
+  await panel.waitFor();
+  eq(await panel.getAttribute('data-reduced-motion'), 'true', id + ' reduced motion');
+  has(await panel.innerText(), 'Reduced motion is on');
+}
+async function steps(p, id, count) {
+  await p.evaluate(({id, count}) => { for (let i = 0; i < count; i++) document.getElementById(id).click(); }, {id, count});
+}
+t('tcp', async p => {
+  await steps(p, 'tcp-step', 20);
+  const log = await txt(p, 'tcp-log');
+  for (const segment of ['SYN seq=1000', 'SYN-ACK', 'ACK', 'FIN', 'TIME_WAIT']) has(log, segment);
+  eq(await txt(p, 'tcp-client-state'), 'CLOSED'); eq(await txt(p, 'tcp-server-state'), 'CLOSED');
+  await p.check('#tcp-drop'); await steps(p, 'tcp-step', 20); has(await txt(p, 'tcp-log'), 'retransmit');
+  await reduced(p, 'tcp'); await click(p, 'tcp-step'); has(await txt(p, 'tcp-log'), 'SYN');
+});
+t('dnswalk', async p => {
+  await steps(p, 'dns-step', 10); has(await txt(p, 'dns-steps'), 'simulated'); has(await txt(p, 'dns-ttl'), 's');
+  await click(p, 'dns-again'); await p.waitForFunction(() => document.querySelector('#dns-steps').textContent.includes('Cache hit'));
+  has(await txt(p, 'dns-steps'), 'Cache hit');
+  await fill(p, 'dns-host', 'bad hostname'); await p.locator('#dns-host').blur(); has(await txt(p, 'dns-error'), 'valid hostname');
+  await reduced(p, 'dnswalk'); await click(p, 'dns-step'); has(await txt(p, 'dns-steps'), 'Stub');
+});
+t('sortrace', async p => {
+  await fill(p, 'sort-size', '8'); await fill(p, 'sort-seed', 'oply'); await click(p, 'sort-reset');
+  await steps(p, 'sort-step', 250); eq(await p.locator('#sort-results li').count(), 4);
+  eq(await p.locator('#sort-results li[data-sorted=true]').count(), 4); const first = await txt(p, 'sort-results');
+  await click(p, 'sort-reset'); await steps(p, 'sort-step', 250); eq(await txt(p, 'sort-results'), first, 'sorting determinism');
+  await reduced(p, 'sortrace'); await click(p, 'sort-step'); has(await p.locator('#sort-lanes').innerText(), 'comparisons');
+});
+t('ratelimit', async p => {
+  await fill(p, 'rl-capacity', '10'); await p.selectOption('#rl-pattern', 'spike');
+  const allowed = Number(await txt(p, 'rl-allowed')), rejected = Number(await txt(p, 'rl-rejected')), total = Number(await txt(p, 'rl-total'));
+  eq(allowed + rejected, total); if (allowed < 10) throw new Error('spike should allow capacity: ' + allowed);
+  await click(p, 'rl-step'); has(await txt(p, 'rl-current'), 'Request 1');
+  await p.selectOption('#rl-algorithm', 'sliding'); eq(Number(await txt(p, 'rl-allowed')) + Number(await txt(p, 'rl-rejected')), total);
+  await reduced(p, 'ratelimit'); await click(p, 'rl-step'); has(await txt(p, 'rl-current'), 'Request 1');
+});
+t('raft', async p => {
+  await steps(p, 'raft-step', 80); const leader = await txt(p, 'raft-leader');
+  if (!/^Node [1-5]$/.test(leader)) throw new Error('no leader: ' + leader);
+  eq((await p.locator('#raft-diagram').textContent()).match(/leader/g)?.length, 1, 'one leader');
+  const events = await txt(p, 'raft-log'); if ((events.match(/becomes leader/g) || []).length !== 1) throw new Error(events);
+  await click(p, 'raft-stop'); await steps(p, 'raft-step', 100); if ((await txt(p, 'raft-leader')) === 'none') throw new Error('no replacement leader');
+  await reduced(p, 'raft'); await steps(p, 'raft-step', 80); if ((await txt(p, 'raft-leader')) === 'none') throw new Error('no reduced-motion leader');
+});
+t('gitgraph', async p => {
+  async function command(s) { await fill(p, 'git-cmd', s); await click(p, 'git-run'); }
+  for (const s of ['git checkout -b feat', 'git commit -m feature', 'git checkout main', 'git commit -m main', 'git merge feat', 'git log']) await command(s);
+  const log = await txt(p, 'git-output'); has(log, 'Merge feat'); has(log, 'merge; parents');
+  await reduced(p, 'gitgraph'); await p.selectOption('#git-preset', 'merge'); await click(p, 'git-step'); has(await txt(p, 'git-output'), 'feature');
+});
+t('bloom', async p => {
+  await fill(p, 'bloom-m', '16'); await fill(p, 'bloom-k', '3'); await fill(p, 'bloom-word', 'oply'); await click(p, 'bloom-add');
+  await click(p, 'bloom-check'); has((await txt(p, 'bloom-result')).toLowerCase(), 'probably present');
+  eq(await txt(p, 'bloom-fpr'), Math.pow(1 - Math.exp(-3 / 16), 3).toFixed(4));
+  await reduced(p, 'bloom'); await click(p, 'bloom-add'); await click(p, 'bloom-step'); await click(p, 'bloom-check'); has((await txt(p, 'bloom-result')).toLowerCase(), 'probably present');
+});
+t('easing', async p => {
+  await p.selectOption('#ease-preset', 'linear'); await p.selectOption('#ease-preset', 'ease');
+  eq(await p.locator('#ease-css').inputValue(), 'cubic-bezier(0.25, 0.1, 0.25, 1)');
+  await p.locator('[data-handle="0"]').focus(); await p.keyboard.press('ArrowRight'); eq(await p.locator('#ease-x1').inputValue(), '0.26');
+  await reduced(p, 'easing'); const before = await txt(p, 'ease-preview-text'); await click(p, 'ease-step'); if (before === await txt(p, 'ease-preview-text')) throw new Error('preview did not step');
+});
+t('tone', async p => {
+  await fill(p, 'tone-freq', '440'); has(await txt(p, 'tone-note'), 'A4 +0 cents');
+  await fill(p, 'tone-freq', '261.63'); has(await txt(p, 'tone-note'), 'C4 +0 cents');
+  await click(p, 'tone-play'); await p.waitForFunction(() => document.querySelector('#tone-play').textContent === 'Stop'); await click(p, 'tone-play');
+  await reduced(p, 'tone'); await click(p, 'tone-step'); await fill(p, 'tone-freq', '440'); has(await txt(p, 'tone-note'), 'A4');
+});
+t('breathe', async p => {
+  await click(p, 'breathe-start'); eq(await txt(p, 'breathe-phase'), 'Inhale');
+  await click(p, 'breathe-step'); eq(await txt(p, 'breathe-phase'), 'Hold');
+  await reduced(p, 'breathe'); await click(p, 'breathe-step'); eq(await txt(p, 'breathe-phase'), 'Hold');
+});
+
 (async () => {
   const base = BASE_URL || await serve();
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
@@ -97,17 +179,58 @@ t('tokenizer', async p => { await fill(p,'tok-input','low lower lowest low low n
     const ow = await mp.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth); await mp.screenshot({path: path.join('/tmp','oply-mobile.png')});
     results.push({id:'mobile-320', ok: ow<=1, detail:'horizontal overflow px='+ow}); await m.close(); await ctx.close(); }
   for (const tc of tests) { if (only.length && !only.includes(tc.id)) continue;
-    const ctx = await browser.newContext({ viewport: {width:1280,height:900}, acceptDownloads: true }); const p = await ctx.newPage(); const errs=[];
+    const ctx = await browser.newContext({ viewport: {width:1280,height:900}, acceptDownloads: true }); const p = await ctx.newPage(); const errs=[]; const external=[];
+    p.on('request', r => { const u=r.url(); if(!u.startsWith(base)&&!u.startsWith('data:')&&!u.startsWith('blob:')) external.push(u); });
     p.on('console', m => { if (['error','warning'].includes(m.type())) errs.push(m.text()); }); p.on('pageerror', e => errs.push('pageerror '+e.message));
     try { await p.goto(base + '#/tool/' + tc.id); await p.waitForSelector(`[data-testid=tool-${tc.id}]`, {timeout:5000}); await tc.fn(p); await p.waitForTimeout(100);
-      results.push({id:tc.id, ok: errs.length===0, detail: errs.length? 'console: '+errs.slice(0,2).join(' | '):'ok'});
+      results.push({id:tc.id, ok: errs.length===0 && external.length===0, detail: errs.length? 'console: '+errs.slice(0,2).join(' | '):external.length?'external requests: '+external.join(', '):'ok'});
     } catch (e) { results.push({id:tc.id, ok:false, detail:e.message.split('\n')[0].slice(0,300)}); try{await p.screenshot({path:'/tmp/fail-'+tc.id+'.png'});}catch{} }
     await ctx.close(); }
-  { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(500); const body=await p.locator('body').innerText(); const mit=(body.match(/MIT License/g)||[]).length; results.push({id:'mit-labels', ok: mit>=40, detail:'"MIT License" shown '+mit+' times on home'}); const t=await p.title(); results.push({id:'brand-oply', ok:/oply/i.test(t)&&!/pocketkit/i.test(await p.content()), detail:'title='+t}); const r=await fetch(base+'LICENSE'); const lt=await r.text(); results.push({id:'license-file', ok:/Copyright \(c\) 2026 Oply contributors/.test(lt), detail:lt.split('\n')[2]}); await ctx.close(); }
+  // The counter belongs to the test, not the site. Native frames provide a clock
+  // after navigation without incrementing the application's request counter.
+  if (!only.length || only.includes('animation-cleanup')) {
+    const ctx = await browser.newContext({ viewport: {width:320,height:700} });
+    await ctx.addInitScript(() => {
+      window.__testNativeFrame = window.requestAnimationFrame.bind(window);
+      window.__testFrameRequests = 0;
+      window.requestAnimationFrame = (callback) => { window.__testFrameRequests++; return window.__testNativeFrame(callback); };
+    });
+    const p = await ctx.newPage(), errors = [], overflows = [];
+    p.on('console', m => { if (['error','warning'].includes(m.type())) errors.push(m.text()); });
+    p.on('pageerror', e => errors.push(e.message));
+    try {
+      const ids = ['tcp','dnswalk','sortrace','ratelimit','raft','gitgraph','bloom','easing','tone','breathe'];
+      for (const id of ids) {
+        await p.goto(base + '#/tool/' + id);
+        await p.waitForSelector(`[data-testid=tool-${id}]`);
+        const initialFrames = await p.evaluate(() => window.__testFrameRequests);
+        if (id === 'gitgraph') await p.selectOption('#git-preset', 'merge');
+        if (id === 'bloom') await click(p, 'bloom-add');
+        const button = {tcp:'tcp-play',dnswalk:'dns-play',sortrace:'sort-play',ratelimit:'rl-play',raft:'raft-play',gitgraph:'git-play',breathe:'breathe-start'}[id];
+        if (button) await click(p, button);
+        const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        if (overflow > 1) overflows.push(`${id}: ${overflow}px`);
+        await p.waitForFunction(count => window.__testFrameRequests > count, initialFrames);
+        await p.evaluate(() => { location.hash = '#/'; });
+        await p.waitForSelector('#tool-search');
+        const counts = await p.evaluate(async () => {
+          const frames = n => new Promise(resolve => { const go = () => --n ? window.__testNativeFrame(go) : resolve(); window.__testNativeFrame(go); });
+          await frames(2); const before = window.__testFrameRequests; await frames(4); return [before, window.__testFrameRequests];
+        });
+        if (counts[0] !== counts[1]) throw new Error(`${id} continued requesting frames after navigation`);
+      }
+      if (overflows.length) throw new Error('mobile overflow: ' + overflows.join(', '));
+      if (errors.length) throw new Error('console: ' + errors.join(' | '));
+      results.push({id:'animation-cleanup', ok:true, detail:'all ten tools stop on navigation and fit at 320px'});
+    } catch (e) { results.push({id:'animation-cleanup', ok:false, detail:e.message.split('\n')[0]}); }
+    await ctx.close();
+  }
+  { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(500); const body=await p.locator('body').innerText(); const mit=(body.match(/MIT License/g)||[]).length; results.push({id:'mit-labels', ok: mit>=51, detail:'"MIT License" shown '+mit+' times on home'}); const t=await p.title(); results.push({id:'brand-oply', ok:/oply/i.test(t)&&!/pocketkit/i.test(await p.content()), detail:'title='+t}); const r=await fetch(base+'LICENSE'); const lt=await r.text(); results.push({id:'license-file', ok:/Copyright \(c\) 2026 Oply contributors/.test(lt), detail:lt.split('\n')[2]}); await ctx.close(); }
   // coming soon not clickable
   { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(500); const body = await p.locator('body').innerText(); const n=(body.match(/coming soon/gi)||[]).length; const hits=body.includes('Code protector'); results.push({id:'coming-soon', ok:n>=6 && hits, detail:`mentions=${n} codeguard=${hits}`});
-    const links = await p.locator('a[href^=http]').count(); results.push({id:'no-external-links', ok: links===0, detail:'external anchors='+links});
-    const bodyText = await p.locator('body').innerText(); const bad = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(bodyText); results.push({id:'no-personal-strings', ok:!bad, detail:bad?'found an email in visible text':'ok'}); await ctx.close(); }
+    const links = await p.locator('a[href^=http]').count(); const mailto = await p.locator('footer a[href="mailto:hello@oply.dev"]').count(); results.push({id:'footer-contact', ok: mailto===1, detail:'contact mailto links='+mailto});
+    results.push({id:'no-external-links', ok: links===0, detail:'external anchors='+links});
+    const bodyText = (await p.locator('body').innerText()).split('hello@oply.dev').join(''); const bad = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(bodyText); results.push({id:'no-personal-strings', ok:!bad, detail:bad?'found an unexpected email in visible text':'ok'}); await ctx.close(); }
   await browser.close(); if (server) server.close();
   let fail=0; for (const r of results){ if(!r.ok) fail++; console.log((r.ok?'PASS ':'FAIL ')+r.id+' — '+r.detail); }
   console.log(`\n${results.length-fail}/${results.length} passed`); fs.writeFileSync(path.join(__dirname,'results.json'), JSON.stringify(results,null,1)); process.exit(fail?1:0);

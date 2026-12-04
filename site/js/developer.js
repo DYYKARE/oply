@@ -159,67 +159,89 @@ const regex = {
   icon: ".*",
   render(root) {
     root.innerHTML = `<div class="stack"><div class="row"><div class="field grow"><label for="regex-pattern">Pattern</label><input id="regex-pattern" class="mono" placeholder="e.g. \\bword\\b"></div><div class="field" style="width:120px"><label for="regex-flags">Flags</label><input id="regex-flags" class="mono" value="g"></div></div><div class="field"><label for="regex-text">Test text</label><textarea id="regex-text" placeholder="Text to search"></textarea></div><div class="field"><label for="regex-replace">Replace with</label><input id="regex-replace" placeholder="Replacement text (optional)"></div><div id="regex-error" class="error" role="status"></div><div><h3>Highlighted matches</h3><div id="regex-highlight" class="result-box" style="white-space:pre-wrap"></div></div><div><div class="output-head"><h3>Matches &amp; groups</h3>${copyButton("regex-matches")}</div><div id="regex-matches" class="result-box">Enter a pattern and text.</div></div><div class="field"><div class="output-head"><label for="regex-output">Replacement result</label>${copyButton("regex-output")}</div><textarea id="regex-output" readonly></textarea></div></div>`;
+    const workerSource = `
+      self.onmessage = ({ data }) => {
+        try {
+          const re = new RegExp(data.pattern, data.flags);
+          const items = [];
+          let match;
+          while ((match = re.exec(data.text)) !== null && items.length < 1000) {
+            items.push({ values: Array.from(match), index: match.index });
+            if (!re.global && !re.sticky) break;
+            if (match[0] === "") re.lastIndex++;
+          }
+          const replacement = data.text.replace(new RegExp(data.pattern, data.flags), data.replacement);
+          self.postMessage({ items, replacement });
+        } catch (error) {
+          self.postMessage({ error: error.message });
+        }
+      };
+    `;
+    const url = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+    let worker = null, timer = 0;
+    function cancel() {
+      clearTimeout(timer);
+      if (worker) worker.terminate();
+      worker = null;
+    }
     function run() {
-      let p = $(root, "#regex-pattern").value,
+      cancel();
+      const pattern = $(root, "#regex-pattern").value,
         flags = $(root, "#regex-flags").value,
         text = $(root, "#regex-text").value;
+      function fail(message) {
+        cancel();
+        $(root, "#regex-error").textContent = message;
+        $(root, "#regex-highlight").textContent = text;
+        $(root, "#regex-matches").textContent = message;
+        $(root, "#regex-output").value = message;
+      }
       $(root, "#regex-error").textContent = "";
-      if (!p) {
+      if (!pattern) {
         $(root, "#regex-highlight").textContent = text;
         $(root, "#regex-matches").textContent = "Enter a pattern and text.";
         $(root, "#regex-output").value = text;
         return;
       }
-      try {
-        let re = new RegExp(p, flags),
-          match,
-          items = [],
-          html = "",
-          last = 0;
-        while ((match = re.exec(text)) !== null && items.length < 1000) {
-          items.push(match);
-          html +=
-            esc(text.slice(last, match.index)) +
-            "<mark>" +
-            esc(match[0] || "∅") +
-            "</mark>";
-          last = match.index + match[0].length;
-          if (!re.global && !re.sticky) break;
-          if (match[0] === "") re.lastIndex++;
+      worker = new Worker(url);
+      worker.onmessage = ({ data }) => {
+        cancel();
+        if (data.error) {
+          $(root, "#regex-error").textContent = data.error;
+          $(root, "#regex-highlight").textContent = text;
+          $(root, "#regex-matches").textContent = "No matches.";
+          $(root, "#regex-output").value = "";
+          return;
         }
-        html += esc(text.slice(last));
-        $(root, "#regex-highlight").innerHTML = html;
-        $(root, "#regex-matches").innerHTML = items.length
-          ? items
-              .map(
-                (m, i) =>
-                  `<div>${i + 1}. <strong>${esc(m[0] || "(empty)")}</strong> at ${m.index}${
-                    m.length > 1
-                      ? ` · groups: ${esc(
-                          m
-                            .slice(1)
-                            .map((x) => x ?? "undefined")
-                            .join(", "),
-                        )}`
-                      : ""
-                  }</div>`,
-              )
-              .join("")
+        let html = "", last = 0;
+        data.items.forEach(({ values, index }) => {
+          html += esc(text.slice(last, index)) + "<mark>" + esc(values[0] || "∅") + "</mark>";
+          last = index + values[0].length;
+        });
+        $(root, "#regex-highlight").innerHTML = html + esc(text.slice(last));
+        $(root, "#regex-matches").innerHTML = data.items.length
+          ? data.items.map(({ values, index }, i) => `<div>${i + 1}. <strong>${esc(values[0] || "(empty)")}</strong> at ${index}${values.length > 1 ? ` · groups: ${esc(values.slice(1).map((x) => x ?? "undefined").join(", "))}` : ""}</div>`).join("")
           : "No matches.";
-        $(root, "#regex-output").value = text.replace(
-          new RegExp(p, flags),
-          $(root, "#regex-replace").value,
-        );
-      } catch (e) {
-        $(root, "#regex-error").textContent = e.message;
-        $(root, "#regex-highlight").textContent = text;
-        $(root, "#regex-matches").textContent = "No matches.";
-        $(root, "#regex-output").value = "";
-      }
+        $(root, "#regex-output").value = data.replacement;
+      };
+      worker.onerror = (event) => {
+        event.preventDefault();
+        fail("The pattern could not be processed.");
+      };
+      timer = setTimeout(() => {
+        fail("Pattern took too long (possible catastrophic backtracking)");
+      }, 1000);
+      worker.postMessage({ pattern, flags, text, replacement: $(root, "#regex-replace").value });
     }
+    const controller = new AbortController();
     ["#regex-pattern", "#regex-flags", "#regex-text", "#regex-replace"].forEach(
-      (s) => ($(root, s).oninput = run),
+      (s) => $(root, s).addEventListener("input", run, { signal: controller.signal }),
     );
+    return () => {
+      controller.abort();
+      cancel();
+      URL.revokeObjectURL(url);
+    };
   },
 };
 function uuid7() {

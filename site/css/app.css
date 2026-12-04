@@ -9,3 +9,58 @@
 .license-badge{display:inline-flex;align-items:center;background:var(--surface2);color:var(--accent);padding:8px 12px;border-radius:8px;font-size:12px;font-weight:700}
 .open-source-note{font-size:12px;color:var(--muted);margin:14px 0 0}
 .license-text{max-height:32rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;font-size:12px}
+
+/* The simulations share the same quiet panels and colors as the rest of Oply. */
+:root { --motion-icon: #e1f1e9; }
+html[data-theme=dark] { --motion-icon: #29493d; }
+@media (prefers-color-scheme: dark) { html:not([data-theme]) { --motion-icon: #29493d; } }
+.tool-icon.motion { background: var(--motion-icon); }
+.motion-note { color: var(--accent) !important; font-size: 12px; font-weight: 750; margin: 0 0 12px !important; }
+.simulation-controls { display: flex; align-items: end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.speed-field { width: 110px; }
+.simulation-stage { width: 100%; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.simulation-stage svg, .simulation-stage canvas { display: block; width: 100%; height: auto; }
+.simulation-stage svg { color: var(--ink); }
+.simulation-stage svg text { fill: currentColor; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 13px; }
+.simulation-stage svg .muted { fill: var(--muted); }
+.simulation-stage svg .accent { fill: var(--accent); }
+.simulation-stage svg .line { stroke: var(--line); }
+.simulation-stage svg .stroke-accent { stroke: var(--accent); }
+.simulation-stage svg .danger { fill: var(--danger); }
+.event-list { margin: 0; padding-left: 22px; max-height: 230px; overflow: auto; font-size: 13px; }
+.event-list li { padding: 3px 0; overflow-wrap: anywhere; }
+.sort-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.sort-lane { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.sort-lane h3 { margin: 0 0 5px; }
+.sort-bars { display: flex; align-items: end; height: 110px; gap: 1px; overflow: hidden; }
+.sort-bars span { flex: 1 1 0; min-width: 0; background: var(--accent); border-radius: 2px 2px 0 0; }
+.sort-bars span.active { background: var(--danger); }
+.sort-stats { color: var(--muted); font-size: 11px; }
+.bit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(28px, 1fr)); gap: 4px; }
+.bit { display: grid; place-items: center; min-width: 0; aspect-ratio: 1; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: var(--bg); font-size: 10px; }
+.bit.on { background: var(--accent); color: var(--surface); }
+.bit.highlight { outline: 2px solid var(--danger); outline-offset: 1px; }
+.motion-preview { display: grid; gap: 10px; }
+.preview-track { position: relative; height: 38px; border-radius: 10px; background: var(--surface2); overflow: hidden; }
+.preview-track span { position: absolute; top: 8px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); }
+.preview-track.linear span { background: var(--muted); }
+.ease-handle { cursor: grab; touch-action: none; }
+.ease-handle:focus { outline: none; stroke: var(--danger); stroke-width: 4; }
+.breath-stage { min-height: 240px; display: grid; place-items: center; }
+.breath-circle { display: grid; place-items: center; width: 150px; height: 150px; border-radius: 50%; color: var(--accent-ink); background: var(--accent2); text-align: center; will-change: transform; }
+.breath-circle strong { font-size: 19px; }
+@media (max-width: 480px) { .sort-lanes { grid-template-columns: 1fr; } .simulation-controls { align-items: stretch; } }
+@media (prefers-reduced-motion: reduce) { .tool-panel *, .tool-panel *::before, .tool-panel *::after { transition-duration: 0s !important; animation-duration: 0s !important; } }
+@keyframes graph-pop { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes graph-label-slide { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: translateX(0); } }
+.graph-commit { animation: graph-pop .3s ease-out both; }
+.graph-label { animation: graph-label-slide .3s ease-out both; }
+[data-visibility-paused="true"] .graph-commit, [data-visibility-paused="true"] .graph-label { animation-play-state: paused; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+@keyframes trace-line { from { stroke-dashoffset: 80; opacity: .35; } to { stroke-dashoffset: 0; opacity: 1; } }
+.bloom-arrow, .graph-rebase { stroke-dasharray: 5 5; animation: trace-line .5s ease-out both; }
+[data-visibility-paused="true"] * { animation-play-state: paused !important; }
+.tool-panel:focus-visible, .ease-handle:focus-visible { outline: 3px solid #91c851; outline-offset: 3px; }
+
+.footer-inner{flex-wrap:wrap}

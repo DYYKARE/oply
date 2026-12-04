@@ -6,6 +6,8 @@ import { developerTools } from "./developer.js";
 import { textTools } from "./text.js";
 import { converterTools } from "./converters.js";
 import { labTools } from "./labs.js";
+import { labTools2 } from "./labs2.js";
+import { motionTools } from "./motion.js";
 import { extraTools } from "./extras.js";
 const registry = [
   ...privacyTools,
@@ -15,6 +17,8 @@ const registry = [
   ...textTools,
   ...converterTools,
   ...labTools,
+  ...labTools2,
+  ...motionTools,
   ...extraTools,
 ];
 const soon = [
@@ -93,6 +97,7 @@ const categories = [
   "Text",
   "Converters",
   "Labs",
+  "Motion",
 ];
 const app = document.getElementById("app");
 let cleanup = null;
@@ -220,8 +225,12 @@ function route() {
   app.innerHTML = `<div class="container tool-page"><a class="back-link" href="#/">← Back to all tools</a><div class="tool-header"><span class="tool-icon ${categoryClass(tool.category)}" aria-hidden="true">${esc(tool.icon)}</span><div><h1>${esc(tool.name)}</h1><p>${esc(tool.desc)}</p></div></div><div class="tool-badges"><div class="privacy-badge">Runs in your browser — your files never leave your device</div><span class="license-badge">MIT License</span></div><div class="tool-panel" data-testid="tool-${esc(tool.id)}"></div>${bundledLibraries[tool.id] ? `<p class="open-source-note">Open source: ${esc(bundledLibraries[tool.id])}.</p>` : ""}</div>`;
   const root = app.querySelector(".tool-panel");
   try {
-    cleanup = tool.render(root);
-    setupCopy(root);
+    const toolCleanup = tool.render(root);
+    const copyCleanup = setupCopy(root);
+    cleanup = () => {
+      copyCleanup();
+      if (typeof toolCleanup === "function") toolCleanup();
+    };
   } catch (error) {
     root.innerHTML = `<div class="error">This tool could not be opened: ${esc(error.message)}</div>`;
   }
