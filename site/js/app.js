@@ -33,6 +33,7 @@ const loaders = {
   motion: () => import("./motion.js").then((m) => m.motionTools),
   extras: () => import("./extras.js").then((m) => m.extraTools),
   more: () => import("./more.js").then((m) => m.moreTools),
+  more2: () => import("./more2.js").then((m) => m.more2Tools),
 };
 const loadTool = (tool) =>
   loaders[tool.module]().then((list) => list.find((item) => item.id === tool.id));
@@ -42,6 +43,7 @@ const bundledLibraries = {
   pdfunlock: "qpdf-wasm and qpdf (Apache-2.0)",
   pdfmerge: "pdf-lib (MIT)",
   pdfsplit: "pdf-lib (MIT)",
+  pdfwatermark: "pdf-lib (MIT)",
   img2pdf: "pdf-lib (MIT)",
   qr: "qrcode-generator (MIT)",
 };
